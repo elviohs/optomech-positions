@@ -8,6 +8,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         python-version: ["3.9", "3.11", "3.12"]
+        exclude:
+          # Ubuntu 26.04 ya no tiene Python 3.9; se sigue probando en Windows, que es lo que usan los usuarios
+          - os: ubuntu-latest
+            python-version: "3.9"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
