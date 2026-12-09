@@ -27,6 +27,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+import core
+
 FINITE_LIMIT = 1e6     # superficies más lejanas (objeto en el infinito) se ignoran
 
 
@@ -45,6 +47,9 @@ class PathNode:
     p_creo: tuple | None = None   # posición mecánica usada en CREO (si difiere del impacto)
     hit_offset_mm: float = 0.0    # distancia entre el punto de impacto y la posición CREO
     note: str = ""
+    kind: str = ""                # espejo | lente | ventana | otro | "" (sin datos) | "cara2"
+    p_back: tuple | None = None   # lente/ventana: vértice de la última cara
+    normal_back: tuple | None = None
 
 
 def _sub(a, b):
@@ -139,12 +144,36 @@ def build_path(surfaces, elements, tol_deg: float = 0.05, ignore=None):
     if start is not None:
         nodes.append(PathNode(start.comment or f"Sup {start.surf_id}", (start.x, start.y, start.z)))
 
+    lens_span = None                     # (acrónimo, índice de la cara 1, índice de la última cara)
     for e in els:
         i = idx[e.surf_id]
+        if lens_span is not None and lens_span[1] < i <= lens_span[2]:
+            warnings.append(f"{e.acronym}: es una cara de {lens_span[0]}, que ya se dibuja como una sola "
+                            f"lente; no se dibuja por separado.")
+            continue
         s = surfaces[i]
         ps = surfaces[min(i + e.pos_offset, len(surfaces) - 1)]
         n = (s.R[0][2], s.R[1][2], s.R[2][2])
         node = PathNode(e.acronym, (ps.x, ps.y, ps.z), _norm(n), True, "")
+        node.kind = core.element_kind(surfaces, i, e)
+        j = core.lens_back_index(surfaces, i) if node.kind in core.REFRACTIVE_KINDS else None
+        if j is not None:
+            # Lente o ventana: el rayo entra por el vértice de la cara 1 y sale por el de la última cara.
+            b = surfaces[j]
+            node.p = (s.x, s.y, s.z)
+            if e.pos_offset:
+                node.p_creo = (ps.x, ps.y, ps.z)
+                node.hit_offset_mm = math.dist(node.p, node.p_creo)
+            node.p_back = (b.x, b.y, b.z)
+            node.normal_back = _norm((b.R[0][2], b.R[1][2], b.R[2][2]))
+            node.normal_src = f"eje de la {node.kind}"
+            lens_span = (e.acronym, i, j)
+            node.note = f"espesor {core.lens_thickness(s, b):.3f} mm, vidrio {s.glass}"
+            nodes.append(node)
+            nodes.append(PathNode(f"{e.acronym} · cara 2", node.p_back, None, False, "", kind="cara2"))
+            last_i = max(last_i, j)
+            p_last = surfaces[last_i]
+            continue
         if e.pos_offset:
             hit, n_hit, sag = hit_on_surface(s, ps)
             if hit is None:
@@ -170,11 +199,13 @@ def build_path(surfaces, elements, tol_deg: float = 0.05, ignore=None):
         nd.z_label = f"Z={nd.p[2]:.1f}"
         if not nd.is_element:
             continue
-        if k == 0 or k == len(nodes) - 1:
+        k_out = k + 2 if nd.p_back is not None else k + 1        # una lente ocupa dos nodos
+        if k == 0 or k_out >= len(nodes):
             nd.status = nd.status or "extremo"
             continue
+        exit_p = nd.p_back if nd.p_back is not None else nd.p
         d_in = _norm(_sub(nd.p, nodes[k - 1].p))
-        d_out = _norm(_sub(nodes[k + 1].p, nd.p))
+        d_out = _norm(_sub(nodes[k_out].p, exit_p))
         if d_in is None or d_out is None:
             nd.status = nd.status or "extremo"
             warnings.append(f"{nd.name}: coincide con el punto anterior o el siguiente; "
@@ -187,21 +218,60 @@ def build_path(surfaces, elements, tol_deg: float = 0.05, ignore=None):
                 n = tuple(-c for c in n)
                 nd.normal = n
             nd.aoi_deg = _ang(tuple(-c for c in d_in), n)
-            refl = tuple(d_in[i] - 2 * _dot(d_in, n) * n[i] for i in range(3))
-            nd.err_deg = _ang(refl, d_out)
+            if nd.kind not in core.REFRACTIVE_KINDS:
+                refl = tuple(d_in[i] - 2 * _dot(d_in, n) * n[i] for i in range(3))
+                nd.err_deg = _ang(refl, d_out)
         if nd.status == "fuera de eje":
             warnings.append(f"{nd.name}: elemento fuera de eje no comprobable ({nd.note}).")
             continue
-        if nd.defl_deg < tol_deg:
+        _classify(nd, tol_deg, warnings)
+    return nodes, warnings
+
+
+def _classify(nd, tol, warnings):
+    """Estado del elemento según su tipo."""
+    straight = nd.defl_deg < tol
+    if nd.kind in core.REFRACTIVE_KINDS:
+        # Lentes y ventanas: con el rayo central centrado no hay desviación. No se comprueba la
+        # ley de Snell (haría falta el índice de cada vidrio a la longitud de onda y temperatura).
+        if straight:
             nd.status = "transmisión"
-        elif nd.err_deg is not None and nd.err_deg < tol_deg:
+        else:
+            nd.status = "refracción"
+            warnings.append(f"{nd.name}: el rayo se desvía {nd.defl_deg:.3f}° al atravesar la {nd.kind} "
+                            f"(elemento inclinado o descentrado, o prisma). No se comprueba la ley de Snell.")
+        return
+    if nd.kind == "espejo":
+        if straight:
+            nd.status = "error"
+            warnings.append(f"{nd.name}: es un espejo pero el rayo lo atraviesa sin desviarse. Revisa el "
+                            f"orden de los elementos o el tipo.")
+        elif nd.err_deg is not None and nd.err_deg < tol:
             nd.status = "ok"
         else:
             nd.status = "error"
             warnings.append(f"{nd.name}: la dirección de salida no cumple la ley de reflexión "
                             f"(error {nd.err_deg:.3f}°). Revisa orientación, posición u orden "
                             f"de los elementos.")
-    return nodes, warnings
+        return
+    if nd.kind == "otro":
+        if straight:
+            nd.status = "transmisión"
+        else:
+            nd.status = "error"
+            warnings.append(f"{nd.name}: superficie sin vidrio ni espejo que desvía el rayo "
+                            f"{nd.defl_deg:.3f}°. Revisa el tipo, la posición o el orden de los elementos.")
+        return
+    # Tipo desconocido (fichero sin SURFACE DATA SUMMARY): comportamiento genérico
+    if straight:
+        nd.status = "transmisión"
+    elif nd.err_deg is not None and nd.err_deg < tol:
+        nd.status = "ok"
+    else:
+        nd.status = "error"
+        warnings.append(f"{nd.name}: la dirección de salida no cumple la ley de reflexión "
+                        f"(error {nd.err_deg:.3f}°). Revisa orientación, posición u orden "
+                        f"de los elementos.")
 
 
 PLANES = {"XY (planta, desde +Z)": (0, 1, 2), "XZ (alzado, desde −Y)": (0, 2, 1),

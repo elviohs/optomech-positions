@@ -2,6 +2,7 @@
 # excel_out.py — Escritura del Excel de resultados
 # =============================================================================
 import datetime as _dt
+import math
 import re
 
 import core
@@ -105,6 +106,7 @@ def write_workbook(path, zemax_file, zemax_info, prm, results, stability, warnin
     header_block(ws, 4, 34, "Tolerancia aplicada", ["Pos. (mm)", "Áng. (°)"], LILAC)
     header_block(ws, 4, 36, "Override", ["Δ orient. (°)"], LILAC)
     header_block(ws, 4, 37, "Redondeo", ["Δ orient. redondeo (°)"], LILAC)
+    header_block(ws, 4, 38, "Elemento", ["Tipo"], LILAC)
     for i, r in enumerate(results):
         row = 6 + i
         ws.cell(row, 1, r.cfg.acronym).font = df
@@ -119,6 +121,7 @@ def write_workbook(path, zemax_file, zemax_info, prm, results, stability, warnin
         put(ws, row, 35, float(r.ang_step), LILAC, "0.000")
         put(ws, row, 36, round(r.override_dev_deg, 3) if r.override_used else "", LILAC)
         put(ws, row, 37, float(r.round_dev_deg), LILAC, "0.0000")
+        put(ws, row, 38, r.kind or "—", LILAC)
     ws.freeze_panes = "D6"
 
     # ------------------------------------------------------------ Zemax global
@@ -127,6 +130,18 @@ def write_workbook(path, zemax_file, zemax_info, prm, results, stability, warnin
     fixed_cols(ws, 5)
     header_block(ws, 4, 4, "Posición (superficie de posición)", SUB6[:3], BLUE)
     header_block(ws, 4, 7, "Ángulos Zemax (superficie etiquetada)", SUB6[3:], LILAC)
+    header_block(ws, 4, 10, "Elemento (tabla SURFACE DATA SUMMARY de Zemax)",
+                 ["Tipo", "Vidrio", "Radio cara 1 (mm)", "Cónica cara 1", "Sup. última cara",
+                  "Radio última cara (mm)", "Espesor centro (mm)"], GREEN)
+    ws["A2"] = ("Lentes y ventanas: la posición CREO es el vértice de la primera cara (superficie etiquetada). "
+                "Espesor en el centro en frío, tal como está en el diseño de Zemax.")
+    ws["A2"].font = Font(italic=True, size=8)
+
+    def radius(rv):
+        if rv is None:
+            return "—"
+        return "plano" if math.isinf(rv) else float(rv)
+
     for i, r in enumerate(results):
         row = 6 + i
         ws.cell(row, 1, r.cfg.acronym).font = df
@@ -136,6 +151,13 @@ def write_workbook(path, zemax_file, zemax_info, prm, results, stability, warnin
             put(ws, row, 4 + j, float(v), BLUE)
         for j, v in enumerate([r.surface.tilt_x, r.surface.tilt_y, r.surface.tilt_z]):
             put(ws, row, 7 + j, float(v), LILAC)
+        b = r.back_surface
+        vals = [r.kind or "—", r.surface.glass or "—", radius(r.surface.radius),
+                float(r.surface.conic) if r.surface.surf_type else "—",
+                b.surf_id if b else "—", radius(b.radius) if b else "—",
+                float(r.thickness) if r.thickness is not None else "—"]
+        for j, v in enumerate(vals):
+            put(ws, row, 10 + j, v, GREEN, "0.0000")
     ws.freeze_panes = "D6"
 
     # -------------------------------------------------------------- Estabilidad

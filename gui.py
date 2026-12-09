@@ -44,11 +44,12 @@ PARAM_FIELDS = [
 ]
 
 COLS = [("include", "Incl.", 45), ("surf_id", "Sup.", 45), ("zemax_label", "Etiqueta Zemax", 130),
-        ("acronym", "Acrónimo", 80), ("description", "Descripción", 150),
+        ("acronym", "Acrónimo", 80), ("kind", "Tipo", 95), ("description", "Descripción", 150),
         ("pos_offset", "Offset pos.", 70), ("pos_step", "Tol. pos (mm)", 95),
         ("ang_step", "Tol. áng (°)", 80),
         ("override", "Override CREO tx;ty;tz", 170), ("fem_point", "Punto FEM x;y", 110)]
 BOOL_COLS = {"include"}
+KIND_AUTO = "auto"
 STEP_COLS = {"pos_step", "ang_step"}
 
 
@@ -463,13 +464,24 @@ class App(tk.Tk):
                   f"(referencia global: superficie {self.zemax_info.get('reference_surface')}).", "ok")
         self._log_path_check()
 
+    def _kind_label(self, e, sidx):
+        """Texto de la columna Tipo: el tipo fijado por el usuario o 'auto (…)' con el detectado."""
+        if e.kind:
+            return e.kind
+        k = sidx.get(e.surf_id)
+        auto = core.element_kind(self.surfaces, k) if k is not None else ""
+        return f"{KIND_AUTO} ({auto})" if auto else KIND_AUTO
+
     def _refresh_tree(self):
         self.tree.delete(*self.tree.get_children())
+        sidx = {sf.surf_id: k for k, sf in enumerate(self.surfaces)}
         for i, e in enumerate(self.elements):
             vals = []
             for c, _, _ in COLS:
                 v = getattr(e, c)
-                if c in BOOL_COLS:
+                if c == "kind":
+                    v = self._kind_label(e, sidx)
+                elif c in BOOL_COLS:
                     v = "✔" if v else "—"
                 elif c in STEP_COLS and not str(v).strip():
                     dv = self.pvars["round_pos_mm" if c == "pos_step" else "round_ang_deg"].get()
@@ -495,6 +507,22 @@ class App(tk.Tk):
             self._refresh_tree()
             return
         x, y, w, h = self.tree.bbox(item, col)
+        if key == "kind":
+            cb = ttk.Combobox(self.tree, values=[KIND_AUTO, *core.ELEMENT_KINDS], state="readonly")
+            cb.set(el.kind or KIND_AUTO)
+            cb.place(x=x, y=y, width=max(w, 90), height=h)
+            cb.focus_set()
+
+            def set_kind(_=None):
+                v = cb.get()
+                el.kind = "" if v == KIND_AUTO else v
+                cb.destroy()
+                self._refresh_tree()
+
+            cb.bind("<<ComboboxSelected>>", set_kind)
+            cb.bind("<Escape>", lambda _: cb.destroy())
+            cb.bind("<FocusOut>", lambda _: cb.destroy() if cb.winfo_exists() else None)
+            return
         ent = ttk.Entry(self.tree)
         ent.insert(0, str(getattr(el, key)))
         ent.place(x=x, y=y, width=w, height=h)
@@ -846,8 +874,8 @@ class App(tk.Tk):
 
 
     # ================================================================ vista 2D
-    STATUS_COLORS = {"ok": "#1f7a1f", "transmisión": "#3c6fb4", "error": "#c00000",
-                     "fuera de eje": "#d07a00", "extremo": "#333333", "": "#333333"}
+    STATUS_COLORS = {"ok": "#1f7a1f", "transmisión": "#3c6fb4", "refracción": "#7b4fb3",
+                     "error": "#c00000", "fuera de eje": "#d07a00", "extremo": "#333333", "": "#333333"}
 
     def _tab_view(self, parent):
         f = ttk.Frame(parent, padding=6)
@@ -892,7 +920,9 @@ class App(tk.Tk):
         ttk.Label(f, foreground="#555", justify="left", wraplength=1120, text=(
             "Rayo central (naranja): punto inicial → punto de impacto en cada elemento → punto final. En "
             "elementos fuera de eje (con offset) el impacto y la normal se calculan sobre la cónica; la × gris "
-            "marca la posición usada para CREO. Verde: correcto · azul: transmisión · naranja: fuera de eje no "
+            "marca la posición usada para CREO. Las lentes y ventanas se dibujan entre su primera y su última cara "
+            "(posición CREO: vértice de la primera cara). Verde: reflexión correcta · azul: transmisión sin "
+            "desviación · morado: refracción (no se comprueba la ley de Snell) · naranja: fuera de eje no "
             "comprobable · rojo: revisar.")).pack(anchor="w")
 
         self._view = {"scale": None, "ox": 0.0, "oy": 0.0, "drag": None}
@@ -995,7 +1025,12 @@ class App(tk.Tk):
                 cv.create_line(sx, sy, cx, cy, fill="#999", dash=(2, 2))
                 cv.create_line(cx - 4, cy - 4, cx + 4, cy + 4, fill="#777")
                 cv.create_line(cx - 4, cy + 4, cx + 4, cy - 4, fill="#777")
-            if not nd.is_element or nd.normal is None:
+            if nd.kind == "cara2":                               # ya dibujada con su lente
+                self._screen_nodes.append((sx, sy, nd))
+                continue
+            if nd.p_back is not None and nd.normal is not None:
+                self._draw_lens(nd, sx, sy, T, a, b, col)
+            elif not nd.is_element or nd.normal is None:
                 cv.create_oval(sx - 4, sy - 4, sx + 4, sy + 4, outline="#333", width=2, fill="white")
             else:
                 nx, ny = nd.normal[a], -nd.normal[b]             # pantalla: y hacia abajo
@@ -1025,6 +1060,36 @@ class App(tk.Tk):
                     f"{nd.hit_offset_mm:.3f}" if nd.p_creo else "", f"{nd.p[0]:.3f}", f"{nd.p[1]:.3f}",
                     f"{nd.p[2]:.3f}"))
 
+    def _draw_lens(self, nd, sx, sy, T, a, b, col):
+        """Lente o ventana: contorno entre la cara 1 (nd.p) y la última cara (nd.p_back)."""
+        cv = self.canvas
+        half = 16
+        n1 = nd.normal
+        n2 = nd.normal_back or n1
+        if sum(n1[i] * n2[i] for i in range(3)) < 0:
+            n2 = tuple(-c for c in n2)
+        bx, by = T(nd.p_back[a], nd.p_back[b])
+        ends = []
+        for (px, py), n in (((sx, sy), n1), ((bx, by), n2)):
+            nx, ny = n[a], -n[b]
+            ln = math.hypot(nx, ny)
+            if ln < 0.05:                                        # vista de frente
+                ends.append(None)
+            else:
+                ends.append((px, py, -ny / ln, nx / ln))
+        if None in ends:
+            cv.create_oval(sx - half, sy - half, sx + half, sy + half, outline=col, width=3,
+                           fill="#efe9f7" if nd.status == "refracción" else "#e6eef8")
+            return
+        (x1, y1, t1x, t1y), (x2, y2, t2x, t2y) = ends
+        if t1x * t2x + t1y * t2y < 0:
+            t2x, t2y = -t2x, -t2y
+        cv.create_polygon(x1 + half * t1x, y1 + half * t1y, x1 - half * t1x, y1 - half * t1y,
+                          x2 - half * t2x, y2 - half * t2y, x2 + half * t2x, y2 + half * t2y,
+                          outline=col, width=3, joinstyle="round",
+                          fill="#efe9f7" if nd.status == "refracción" else "#e6eef8")
+        cv.create_line(sx, sy, bx, by, fill="#e8a33a", width=2)          # rayo dentro de la lente
+
     def _hover(self, e):
         if not self._screen_nodes or not hasattr(self, "_hover_item"):
             return
@@ -1039,7 +1104,11 @@ class App(tk.Tk):
             if nd.is_element:
                 txt += f"  [{nd.status}]  normal: {nd.normal_src}"
                 if nd.aoi_deg is not None:
-                    txt += f"  AOI={nd.aoi_deg:.3f}°  error={nd.err_deg:.4f}°"
+                    txt += f"  AOI={nd.aoi_deg:.3f}°"
+                if nd.err_deg is not None:
+                    txt += f"  error={nd.err_deg:.4f}°"
+                if nd.p_back is not None and nd.defl_deg is not None:
+                    txt += f"  desviación={nd.defl_deg:.4f}°"
                 if nd.p_creo is not None:
                     txt += f"  impacto a {nd.hit_offset_mm:.3f} mm de la posición CREO (×)"
                 if nd.note:

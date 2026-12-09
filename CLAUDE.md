@@ -12,10 +12,12 @@ documentación: español.
 - `core.py` — lectura de Zemax (GLOBAL VERTEX + SURFACE DATA SUMMARY), ángulos Zemax→CREO,
   conversión térmica, redondeo, ficheros ANSYS, estabilidad (temperaturas y desplazamientos),
   perfiles JSON.
-- `geometry.py` — rayo central, punto de impacto en cónicas fuera de eje, ley de reflexión.
+- `geometry.py` — rayo central, punto de impacto en cónicas fuera de eje, ley de reflexión;
+  lentes y ventanas (tipo en `core.element_kind`, última cara en `core.lens_back_index`).
 - `materials.py` + `materiales.json` — curvas ε(T) NIST (verificadas contra las tablas de NIST).
 - `excel_out.py` — Excel de resultados.  `gui.py` — interfaz.  `cli.py` — línea de comandos.
-- `tests/` — pytest.  `ejemplos/sistema_3_espejos/` — ejemplo SINTÉTICO (Zemax + ANSYS).
+- `tests/` — pytest.  `ejemplos/sistema_3_espejos/` (Zemax + ANSYS) y `ejemplos/sistema_lente_espejo/`
+  (Zemax) — ejemplos SINTÉTICOS.
 - `optomech-positions.spec`, `build_exe.bat` — ejecutable Windows con PyInstaller.
 - `.github/workflows/` — `tests.yml` (Ubuntu + Windows) y `build-exe.yml` (compila el .exe al
   subir una etiqueta v*, lo verifica con `--autotest` y lo adjunta a la release).
@@ -54,6 +56,8 @@ documentación: español.
 - Pedir confirmación antes de: subir a GitHub (push y etiquetas), borrar ficheros o reescribir el historial.
 
 ## Pendiente
+- Lentes: elegir el punto de referencia CREO (ahora vértice de la cara 1; depende del diseñador),
+  ley de Snell, espesor en caliente con el CTE del vidrio.
 - Decidir la licencia (fichero LICENSE).
 - Configurar `git config user.name` / `user.email` en el equipo del usuario.
 - Mejoras propuestas: comparación entre versiones del diseño, tolerancia de estabilidad por elemento,

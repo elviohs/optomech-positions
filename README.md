@@ -15,7 +15,8 @@ Herramienta para pasar las posiciones de un sistema óptico diseñado en **Zemax
 - Estudio de estabilidad con dos alternativas:
   - **Temperaturas ANSYS**: modelo de primer orden en X-Y a partir de ΔT, dilatando desde el punto fijo del banco.
   - **Desplazamientos termo-estructurales ANSYS**: para cada elemento se ajusta un movimiento de sólido rígido a los nodos cercanos y se obtienen dX, dY, dZ y los giros, incluido el brazo de palanca hasta el elemento. Se dan en ejes globales y en los ejes locales de la superficie, junto con los ángulos Zemax perturbados.
-- Vista 2D (planta, alzado o perfil) de los espejos con su normal y el rayo central, con comprobación automática de la ley de reflexión en cada espejo para detectar orientaciones, posiciones u offsets incorrectos.
+- Espejos, lentes y ventanas. El tipo de cada elemento se deduce de la columna *Glass* de Zemax (`MIRROR` = espejo; un vidrio = lente, o ventana si sus caras son planas) y se puede cambiar a mano. Una lente se trata como un único elemento desde la cara 1 hasta su última cara, incluidos los dobletes cementados; su posición CREO es el vértice de la primera cara.
+- Vista 2D (planta, alzado o perfil) de los elementos con su normal y el rayo central, con comprobación automática de la ley de reflexión en cada espejo y de que el rayo atraviesa sin desviarse las lentes y ventanas, para detectar orientaciones, posiciones u offsets incorrectos.
 - Genera un Excel con las pestañas: Parámetros, Posiciones CREO, Zemax global, Estab \<caso\> y Avisos.
 - Cada sistema óptico se guarda como un perfil `.json` portable, con rutas relativas al perfil.
 
@@ -59,25 +60,27 @@ python cli.py ejemplos/sistema_3_espejos/ejemplo_3_espejos.json
 1. **Zemax.** Exporta *Analyze → Reports → Prescription Data* con las coordenadas globales activadas. Etiqueta (campo *Comment*) cada superficie que sea un elemento mecánico. Elige como superficie de referencia global la que coincida con el origen del modelo CREO.
 2. **Pestaña 1.** Carga el `.txt`. Las superficies que no te interesen se pueden quitar de la tabla: selecciónalas (Ctrl/Mayús + clic) y pulsa *Quitar seleccionados* o Supr. El perfil las recuerda al volver a leer el fichero, y *Restaurar quitados* las recupera. Para cada elemento puedes indicar:
    - Acrónimo y descripción.
+   - Tipo: *auto* (deducido de Zemax; entre paréntesis el detectado), espejo, lente, ventana u otro. Se cambia con doble clic. Las caras 2 (y las cementadas) de cada lente aparecen desmarcadas con la descripción *Cara 2 de …*, porque forman parte de la lente.
    - Tolerancia de posición y angular: selecciona uno o varios elementos, elige los valores en el panel *Tolerancia de posicionado de los seleccionados* y pulsa *Aplicar*. *Por defecto* vuelve a las de la pestaña 2.
    - *Offset* de posición: cuando la posición mecánica está en el *coordinate break* siguiente a la superficie.
    - *Override* de ángulos CREO: solo para casos de gimbal lock ya fijados en CREO. El programa avisa si el override cambia la orientación física.
    - Punto de muestreo FEM.
 3. **Pestaña 2.** Temperaturas de operación y de montaje, material o CTE, punto fijo del banco y tolerancias por defecto.
 4. **Pestaña 3** (opcional). Añade los casos de estabilidad. Para casos de temperaturas hace falta el fichero de referencia T0. Para casos de desplazamientos, la referencia es opcional: si la indicas, se usa la diferencia caso − referencia.
-5. **Pestaña 4, Vista 2D.** Revisa que el rayo central y las normales tengan sentido. Si algún espejo sale en rojo, comprueba su orientación, su posición o su offset antes de seguir. Detalles en el apartado *Vista 2D*.
+5. **Pestaña 4, Vista 2D.** Revisa que el rayo central y las normales tengan sentido. Si algún elemento sale en rojo, comprueba su orientación, su posición o su offset antes de seguir. Detalles en el apartado *Vista 2D*.
 6. **Guardar perfil** y **Calcular**. El Excel se abre automáticamente al terminar; se puede desactivar con la casilla junto al botón. Revisa siempre la pestaña *Avisos*.
 
 ### Vista 2D y comprobación del rayo central
 
 ![Vista 2D](docs/img/vista2d.png)
 
-El rayo central se reconstruye uniendo el punto inicial, la posición de cada elemento incluido (con su offset) y el punto final. En cada elemento se compara la dirección real del rayo a la salida con la que predice la ley de reflexión a partir de su normal, que es el eje Z local de Zemax. El resultado de cada elemento es uno de estos estados:
+El rayo central se reconstruye uniendo el punto inicial, la posición de cada elemento incluido (con su offset) y el punto final. En las lentes y ventanas el rayo entra por el vértice de la primera cara y sale por el de la última; en el dibujo aparecen como un contorno entre ambas caras. En cada espejo se compara la dirección real del rayo a la salida con la que predice la ley de reflexión a partir de su normal, que es el eje Z local de Zemax. El resultado de cada elemento es uno de estos estados:
 
-- **ok**: la reflexión es coherente.
-- **transmisión**: el rayo no cambia de dirección (lente, ventana, filtro).
+- **ok**: la reflexión es coherente (espejos).
+- **transmisión**: el rayo atraviesa la lente, ventana o filtro sin cambiar de dirección.
+- **refracción**: el rayo sale de la lente o ventana desviado (elemento inclinado o descentrado, prisma). No se comprueba la ley de Snell: el programa solo avisa para que lo revises.
 - **fuera de eje**: el elemento tiene offset de posición, pero no se puede calcular la normal en el punto de impacto, porque la superficie no es cónica (tipo STANDARD) o porque el fichero no incluye la tabla *SURFACE DATA SUMMARY*.
-- **error**: hay que revisar el elemento.
+- **error**: hay que revisar el elemento. También sale en rojo un espejo que el rayo atraviesa sin desviarse, porque suele indicar un tipo o un orden de elementos equivocado.
 
 En los elementos fuera de eje (con offset de posición, como un paraboloide fuera de eje), el programa:
 1. Proyecta la posición mecánica sobre la superficie a lo largo de su eje Z local. Para ello usa el radio y la cónica de la tabla *SURFACE DATA SUMMARY* del prescription data.
@@ -122,6 +125,7 @@ Con esos nodos se ajusta por mínimos cuadrados un movimiento de sólido rígido
 | Gimbal lock | tz = 0, tx = atan2(±R₀₁, ±R₀₂) |
 | Térmica | P_caliente = P_fijo + (P_frío − P_fijo)·(1 + f), con f = (1 + ε(T_cal)) / (1 + ε(T_frío)) − 1 |
 | Redondeo | Mitad hacia fuera, como la función ROUND de Excel |
+| Lentes | En Zemax el vidrio de una superficie es el medio hasta la siguiente: la lente empieza en la primera cara con vidrio y termina en la primera superficie posterior sin vidrio (se saltan *coordinate breaks* y caras cementadas). Espesor = distancia entre vértices a lo largo del eje de la cara 1 |
 
 ## Materiales
 
@@ -137,6 +141,8 @@ Para añadir un material, copia los coeficientes de la tabla *Linear Expansion* 
 - Con desplazamientos, la montura se trata como rígida salvo que esté incluida en el modelo FEM y se muestree con `x;y;z`.
 - Supone un único banco de un solo material.
 - Los ficheros Zemax con multiconfiguración deben exportarse una configuración cada vez.
+- Lentes y ventanas: la posición CREO es el vértice de la primera cara (todavía no se puede elegir otro punto de referencia, como el borde de apoyo en la montura). El espesor que se informa es el de diseño en frío; no se aplica la dilatación del vidrio. No se comprueba la ley de Snell.
+- El tipo automático necesita la tabla *SURFACE DATA SUMMARY* en el prescription data; sin ella, los elementos se comprueban como antes (reflexión o transmisión) y el tipo se puede fijar a mano.
 
 ## Generar el ejecutable
 
@@ -166,11 +172,11 @@ cli.py             ejecución por línea de comandos
 CLAUDE.md          contexto y reglas del proyecto para Claude Code
 optomech-positions.spec, build_exe.bat   generación del ejecutable (PyInstaller)
 materiales.json    base de materiales
-ejemplos/          sistema sintético de 3 espejos (Zemax + ANSYS)
+ejemplos/          sistemas sintéticos: 3 espejos (Zemax + ANSYS) y lente + espejo + ventana (Zemax)
 tests/             pruebas automáticas
 ```
 
-El ejemplo es sintético y no corresponde a ningún instrumento real.
+Los ejemplos son sintéticos y no corresponden a ningún instrumento real.
 
 ## Autoría y uso de IA
 

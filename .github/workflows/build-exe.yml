@@ -25,6 +25,9 @@ jobs:
           $p = Start-Process dist\optomech-positions.exe -ArgumentList "--autotest", "ejemplos\sistema_3_espejos\ejemplo_3_espejos.json", "autotest.xlsx" -Wait -PassThru
           if (Test-Path autotest.log) { Get-Content autotest.log }
           if ($p.ExitCode -ne 0 -or -not (Test-Path autotest.xlsx)) { throw "La autoprueba del ejecutable ha fallado" }
+          $p = Start-Process dist\optomech-positions.exe -ArgumentList "--autotest", "ejemplos\sistema_lente_espejo\ejemplo_lente_espejo.json", "autotest_lentes.xlsx" -Wait -PassThru
+          if (Test-Path autotest_lentes.log) { Get-Content autotest_lentes.log }
+          if ($p.ExitCode -ne 0 -or -not (Test-Path autotest_lentes.xlsx)) { throw "La autoprueba con lentes ha fallado" }
       - name: Empaquetar
         shell: pwsh
         run: |

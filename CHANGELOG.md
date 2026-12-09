@@ -1,5 +1,20 @@
 # Cambios
 
+## 1.6.0 — lentes y ventanas
+- Tipo de elemento (espejo, lente, ventana, otro) deducido de la columna *Glass* de Zemax y editable
+  en la nueva columna *Tipo* de la tabla (doble clic). Se guarda en el perfil; los perfiles antiguos
+  cargan con tipo automático.
+- Una lente se trata como un único elemento de la cara 1 a la última cara, incluidos dobletes
+  cementados y *coordinate breaks* intermedios. Sus caras 2 aparecen desmarcadas (*Cara 2 de …*); al
+  releer un perfil antiguo que las tenga marcadas se avisa.
+- Posición CREO de una lente: vértice de la primera cara (a la espera de poder elegir otro punto).
+- Vista 2D: lentes y ventanas dibujadas entre sus dos caras; nuevo estado *refracción* (morado)
+  cuando el rayo sale desviado; un espejo que el rayo atraviesa recto se marca como error.
+- Excel: columna *Tipo* en *Posiciones CREO*; en *Zemax global*, tipo, vidrio, radios y cónica de
+  las caras, superficie de la última cara y espesor en el centro.
+- Nuevo ejemplo sintético `ejemplos/sistema_lente_espejo/`.
+- Limitaciones: sin ley de Snell y espesor en frío (sin dilatación del vidrio).
+
 ## 1.5.4 — correcciones de la revisión externa
 - Ficheros FEM: una fila con valores no numéricos se descarta entera (antes desalineaba las
   temperaturas de todos los nodos siguientes) y se avisa.

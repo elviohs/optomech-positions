@@ -74,6 +74,7 @@ class ElementCfg:
     override: str = ""               # "tx;ty;tz" en convención CREO, vacío = automático
     fem_point: str = ""              # "x;y" punto de muestreo FEM (vacío = posición del elemento)
     occurrence: int = 0              # nº de aparición de la etiqueta en el fichero Zemax (0, 1, …)
+    kind: str = ""                   # "" = automático (columna Glass de Zemax) | espejo | lente | ventana | otro
 
 
 @dataclass
@@ -175,6 +176,9 @@ class ElementResult:
     pos_step: float = 0.0
     ang_step: float = 0.0
     round_dev_deg: float = 0.0     # orientación de los ángulos redondeados frente a la de Zemax
+    kind: str = ""                 # tipo efectivo: espejo | lente | ventana | otro | "" (sin datos)
+    back_surface: Surface | None = None   # última cara de una lente o ventana
+    thickness: float | None = None        # espesor en el centro (frío, diseño Zemax), mm
 
 
 @dataclass
@@ -415,6 +419,58 @@ def _attach_summary(lines, surfaces, info):
     info["summary"] = True
 
 
+ELEMENT_KINDS = ("espejo", "lente", "ventana", "otro")
+REFRACTIVE_KINDS = ("lente", "ventana")
+
+
+def _is_glass(sf) -> bool:
+    return bool(sf.glass) and sf.glass != "MIRROR"
+
+
+def lens_back_index(surfaces, i):
+    """Índice de la última cara del elemento refractivo cuya primera cara es surfaces[i].
+
+    En Zemax el vidrio de una superficie es el medio hasta la siguiente. Se saltan los
+    coordinate breaks y, en elementos pegados (dobletes), las caras intermedias con vidrio,
+    hasta la primera cara que da al aire. None si surfaces[i] no tiene vidrio.
+    """
+    if not _is_glass(surfaces[i]):
+        return None
+    for j in range(i + 1, len(surfaces)):
+        t = surfaces[j]
+        if t.surf_type == "COORDBRK" or _is_glass(t):
+            continue
+        return j
+    return None
+
+
+def element_kind(surfaces, i, cfg=None) -> str:
+    """Tipo del elemento en surfaces[i]: el elegido por el usuario o, si es automático, el que
+    se deduce de la columna Glass. "" si el fichero no tiene la tabla SURFACE DATA SUMMARY."""
+    if cfg is not None and cfg.kind:
+        return cfg.kind
+    s = surfaces[i]
+    if not s.surf_type:
+        return ""
+    if s.glass == "MIRROR":
+        return "espejo"
+    if _is_glass(s):
+        j = lens_back_index(surfaces, i)
+        flat = lambda r: r is None or math.isinf(r)
+        if j is not None and flat(s.radius) and flat(surfaces[j].radius) and \
+                all(flat(surfaces[k].radius) for k in range(i + 1, j) if surfaces[k].surf_type != "COORDBRK"):
+            return "ventana"
+        return "lente"
+    return "otro"
+
+
+def lens_thickness(front, back) -> float:
+    """Espesor en el centro: distancia entre vértices medida sobre el eje (Z local) de la cara 1."""
+    zf = (front.R[0][2], front.R[1][2], front.R[2][2])
+    d = (back.x - front.x, back.y - front.y, back.z - front.z)
+    return abs(sum(zf[k] * d[k] for k in range(3)))
+
+
 def parse_ignore(text: str) -> set:
     return {t.strip().lower() for t in re.split(r"[;\n]", text or "") if t.strip()}
 
@@ -435,6 +491,19 @@ def default_elements(surfaces: list[Surface], show_all: bool = False,
             acr, n = f"{base}_{n}", n + 1
         used.add(acr)
         out.append(ElementCfg(surf_id=s.surf_id, zemax_label=c, acronym=acr, include=bool(c), occurrence=occ))
+    # Las caras 2 (y las intermedias de dobletes) de una lente forman parte de la lente: se
+    # muestran pero desactivadas, para no duplicar el elemento.
+    idx = {sf.surf_id: k for k, sf in enumerate(surfaces)}
+    by_sid = {e.surf_id: e for e in out}
+    for e in out:
+        k = idx[e.surf_id]
+        if element_kind(surfaces, k) in REFRACTIVE_KINDS:
+            j = lens_back_index(surfaces, k)
+            for m in range(k + 1, (j if j is not None else k) + 1):
+                b = by_sid.get(surfaces[m].surf_id)
+                if b is not None and b is not e:
+                    b.include = False
+                    b.description = b.description or (f"Cara 2 de {e.acronym}" if m == j else f"Cara intermedia de {e.acronym}")
     return out
 
 
@@ -472,6 +541,10 @@ def merge_elements(old, fresh, removed=()):
             if o.surf_id != d.surf_id:
                 msgs.append(f"[AVISO] '{d.zemax_label}' ha pasado de la superficie {o.surf_id} a la {d.surf_id}.")
             o.surf_id = d.surf_id
+            if o.include and not d.include and d.description.startswith(("Cara 2 de", "Cara intermedia de")):
+                msgs.append(f"[AVISO] '{d.zemax_label}' (sup. {d.surf_id}) es la {d.description[0].lower()}"
+                            f"{d.description[1:]}: la lente se trata ya como un único elemento. Si no la "
+                            f"necesitas por separado, desmárcala (Incl.).")
             merged.append(o)
         else:
             merged.append(d)
@@ -568,6 +641,8 @@ def validate_setup(elements, prm: Params, cases=(), t0="", disp_ref=(), surfaces
                 errs.append(f"{tag}: punto FEM no válido ('{e.fem_point}'); debe ser 'x;y' o 'x;y;z'.")
         if e.pos_offset < 0:
             errs.append(f"{tag}: el offset de posición no puede ser negativo.")
+        if e.kind and e.kind not in ELEMENT_KINDS:
+            errs.append(f"{tag}: tipo de elemento '{e.kind}' no válido ({', '.join(ELEMENT_KINDS)}).")
         if idx is not None:
             if e.surf_id not in idx:
                 errs.append(f"{tag}: la superficie {e.surf_id} no existe en el fichero Zemax.")
@@ -652,7 +727,21 @@ def compute_positions(surfaces, elements, prm: Params, log=print) -> list[Elemen
         warm_r = round_pose(warm, ps, an)
         back = warm_to_cold(warm_r, prm)
         rdev = rotation_angle_between(creo_matrix(warm_r.tx, warm_r.ty, warm_r.tz), creo_matrix(tx, ty, tz))
-        results.append(ElementResult(cfg, surf, psurf, cold, warm, warm_r, back, used, dev, ps, an, rdev))
+        res = ElementResult(cfg, surf, psurf, cold, warm, warm_r, back, used, dev, ps, an, rdev)
+        res.kind = element_kind(surfaces, idx, cfg)
+        auto = element_kind(surfaces, idx)
+        if cfg.kind and auto and cfg.kind != auto:
+            log(f"[AVISO] {cfg.acronym}: marcado como '{cfg.kind}' pero según Zemax es '{auto}' "
+                f"(vidrio '{surf.glass or '—'}').")
+        if res.kind in REFRACTIVE_KINDS:
+            j = lens_back_index(surfaces, idx)
+            if j is None:
+                log(f"[AVISO] {cfg.acronym}: es '{res.kind}' pero no se encuentra su segunda cara en el "
+                    f"fichero Zemax (la superficie no tiene vidrio o falta SURFACE DATA SUMMARY).")
+            else:
+                res.back_surface = surfaces[j]
+                res.thickness = lens_thickness(surf, surfaces[j])
+        results.append(res)
     return results
 
 

@@ -35,6 +35,7 @@ Con Python instalado se puede usar el código fuente, que incluye el modo consol
 - Comparación del modelo de temperaturas (1er orden en X-Y) con desplazamientos termo-estructurales.
 - Efecto de las perturbaciones en la calidad de imagen en Zemax.
 - Uso con otros sistemas ópticos y por otros usuarios.
+- Lentes y ventanas con un diseño real (hasta ahora solo con un ejemplo sintético).
 - Otras versiones de OpticStudio y prescription data exportado en inglés.
 - Ciclo completo: posiciones de la herramienta introducidas y verificadas en CREO.
 
@@ -42,5 +43,6 @@ Con Python instalado se puede usar el código fuente, que incluye el modo consol
 - Normal en el punto de impacto solo para superficies cónicas (STANDARD).
 - Ficheros Zemax multiconfiguración: exportar una configuración cada vez.
 - Un único banco de un solo material con un punto fijo.
+- Lentes: posición CREO en el vértice de la primera cara, espesor en frío y sin comprobación de la ley de Snell.
 
 Historial completo: [CHANGELOG.md](https://github.com/elviohs/optomech-positions/blob/{TAG}/CHANGELOG.md).
