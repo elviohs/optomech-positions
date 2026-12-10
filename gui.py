@@ -47,9 +47,13 @@ COLS = [("include", "Incl.", 45), ("surf_id", "Sup.", 45), ("zemax_label", "Etiq
         ("acronym", "Acrónimo", 80), ("kind", "Tipo", 95), ("description", "Descripción", 150),
         ("pos_offset", "Offset pos.", 70), ("pos_step", "Tol. pos (mm)", 95),
         ("ang_step", "Tol. áng (°)", 80),
-        ("override", "Override CREO tx;ty;tz", 170), ("fem_point", "Punto FEM x;y", 110)]
+        ("override", "Override CREO tx;ty;tz", 170), ("fem_point", "Punto FEM x;y", 110),
+        ("lens_ref", "Ref. lente", 120), ("seat_diam", "Ø asiento (mm)", 95), ("glass_mat", "Dilat. vidrio", 130)]
 BOOL_COLS = {"include"}
 KIND_AUTO = "auto"
+LENS_COLS = {"lens_ref", "seat_diam", "glass_mat"}
+LENS_REF_LABELS = {"cara1": "vértice cara 1", "cara2": "vértice cara 2", "centro": "centro espesor",
+                   "asiento1": "asiento cara 1", "asiento2": "asiento cara 2"}
 STEP_COLS = {"pos_step", "ang_step"}
 
 
@@ -206,7 +210,10 @@ class App(tk.Tk):
             "Override: ángulos CREO forzados (solo casos ty=±90° verificados en CREO); "
             "el programa avisa si cambian la orientación física.\n"
             "Punto FEM: x;y (o x;y;z si el modelo incluye la montura) donde muestrear temperaturas o "
-            "desplazamientos, p. ej. la pata de la montura. Vacío = posición del elemento.")).pack(anchor="w")
+            "desplazamientos, p. ej. la pata de la montura. Vacío = posición del elemento.\n"
+            "Lentes y ventanas: Ref. lente = punto que se lleva a CREO (vértice de una cara, centro del espesor "
+            "o asiento de la montura, que necesita el Ø de contacto). Dilat. vidrio = curva del vidrio o su CTE "
+            "medio en ppm/K, para el espesor en caliente.")).pack(anchor="w")
         return f
 
     def _tab_bench(self, parent):
@@ -378,7 +385,7 @@ class App(tk.Tk):
 
     def _reload_materials(self):
         try:
-            names = list(materials.load_materials().keys())
+            names = materials.structural_names()
         except Exception as e:
             messagebox.showerror("materiales.json", str(e)); names = []
         self.cb_mat["values"] = [MANUAL_MAT] + names
@@ -472,6 +479,25 @@ class App(tk.Tk):
         auto = core.element_kind(self.surfaces, k) if k is not None else ""
         return f"{KIND_AUTO} ({auto})" if auto else KIND_AUTO
 
+    def _is_refractive(self, e, sidx):
+        k = sidx.get(e.surf_id)
+        return k is not None and core.element_kind(self.surfaces, k, e) in core.REFRACTIVE_KINDS
+
+    def _lens_cell(self, e, c, sidx):
+        """Columnas de lentes: '—' en espejos y demás elementos."""
+        if not self._is_refractive(e, sidx):
+            return "—"
+        if c == "lens_ref":
+            return LENS_REF_LABELS.get(e.lens_ref or "cara1", e.lens_ref)
+        if c == "seat_diam":
+            return e.seat_diam if (e.lens_ref or "").startswith("asiento") else "—"
+        g = e.glass_mat.strip()
+        if not g:
+            k = sidx.get(e.surf_id)
+            m = materials.glass_for_zemax(self.surfaces[k].glass) if k is not None else None
+            return f"{KIND_AUTO} ({m.name})" if m else f"{KIND_AUTO} (sin datos)"
+        return f"{g} ppm/K" if core.parse_glass_cte(g) is not None else g
+
     def _refresh_tree(self):
         self.tree.delete(*self.tree.get_children())
         sidx = {sf.surf_id: k for k, sf in enumerate(self.surfaces)}
@@ -481,6 +507,8 @@ class App(tk.Tk):
                 v = getattr(e, c)
                 if c == "kind":
                     v = self._kind_label(e, sidx)
+                elif c in LENS_COLS:
+                    v = self._lens_cell(e, c, sidx)
                 elif c in BOOL_COLS:
                     v = "✔" if v else "—"
                 elif c in STEP_COLS and not str(v).strip():
@@ -507,6 +535,44 @@ class App(tk.Tk):
             self._refresh_tree()
             return
         x, y, w, h = self.tree.bbox(item, col)
+        if key in LENS_COLS and not self._is_refractive(
+                el, {sf.surf_id: k for k, sf in enumerate(self.surfaces)}):
+            return
+        if key in ("lens_ref", "glass_mat"):
+            if key == "lens_ref":
+                labels = list(LENS_REF_LABELS.values())
+                cb = ttk.Combobox(self.tree, values=labels, state="readonly")
+                cb.set(LENS_REF_LABELS.get(el.lens_ref or "cara1"))
+            else:
+                cb = ttk.Combobox(self.tree, values=[KIND_AUTO, *materials.glass_names()])
+                cb.set(el.glass_mat or KIND_AUTO)
+            cb.place(x=x, y=y, width=max(w, 150), height=h)
+            cb.focus_set()
+
+            def set_value(_=None):
+                if not cb.winfo_exists():
+                    return
+                v = cb.get().strip()
+                if key == "lens_ref":
+                    el.lens_ref = next(k for k, t in LENS_REF_LABELS.items() if t == v)
+                    if el.lens_ref == "cara1":
+                        el.lens_ref = ""
+                else:
+                    v = "" if v in ("", KIND_AUTO) else v.replace("ppm/K", "").strip()
+                    if v and core.parse_glass_cte(v) is None and v not in materials.glass_names():
+                        messagebox.showerror("Valor no válido",
+                                             f"'{v}' no es un vidrio de materiales.json ni un CTE en ppm/K.")
+                        v = el.glass_mat
+                    el.glass_mat = v
+                cb.destroy()
+                self._refresh_tree()
+
+            cb.bind("<<ComboboxSelected>>", set_value)
+            cb.bind("<Return>", set_value)
+            cb.bind("<Escape>", lambda _: cb.destroy())
+            cb.bind("<FocusOut>", lambda _: (set_value() if key == "glass_mat" else
+                                             (cb.destroy() if cb.winfo_exists() else None)))
+            return
         if key == "kind":
             cb = ttk.Combobox(self.tree, values=[KIND_AUTO, *core.ELEMENT_KINDS], state="readonly")
             cb.set(el.kind or KIND_AUTO)
@@ -547,6 +613,9 @@ class App(tk.Tk):
                 elif key == "fem_point" and txt:
                     core.parse_fem_point(txt)
                     setattr(el, key, txt)
+                elif key == "seat_diam":
+                    v = core.parse_seat_diam(txt)
+                    setattr(el, key, f"{v:g}" if v else "")
                 else:
                     setattr(el, key, txt)
             except ValueError as e:
@@ -921,7 +990,7 @@ class App(tk.Tk):
             "Rayo central (naranja): punto inicial → punto de impacto en cada elemento → punto final. En "
             "elementos fuera de eje (con offset) el impacto y la normal se calculan sobre la cónica; la × gris "
             "marca la posición usada para CREO. Las lentes y ventanas se dibujan entre su primera y su última cara "
-            "(posición CREO: vértice de la primera cara). Verde: reflexión correcta · azul: transmisión sin "
+            "(la × marca su punto de referencia CREO si no es el vértice de la cara 1). Verde: reflexión correcta · azul: transmisión sin "
             "desviación · morado: refracción (no se comprueba la ley de Snell) · naranja: fuera de eje no "
             "comprobable · rojo: revisar.")).pack(anchor="w")
 

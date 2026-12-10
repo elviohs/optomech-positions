@@ -15,7 +15,7 @@ Herramienta para pasar las posiciones de un sistema óptico diseñado en **Zemax
 - Estudio de estabilidad con dos alternativas:
   - **Temperaturas ANSYS**: modelo de primer orden en X-Y a partir de ΔT, dilatando desde el punto fijo del banco.
   - **Desplazamientos termo-estructurales ANSYS**: para cada elemento se ajusta un movimiento de sólido rígido a los nodos cercanos y se obtienen dX, dY, dZ y los giros, incluido el brazo de palanca hasta el elemento. Se dan en ejes globales y en los ejes locales de la superficie, junto con los ángulos Zemax perturbados.
-- Espejos, lentes y ventanas. El tipo de cada elemento se deduce de la columna *Glass* de Zemax (`MIRROR` = espejo; un vidrio = lente, o ventana si sus caras son planas) y se puede cambiar a mano. Una lente se trata como un único elemento desde la cara 1 hasta su última cara, incluidos los dobletes cementados; su posición CREO es el vértice de la primera cara.
+- Espejos, lentes y ventanas. El tipo de cada elemento se deduce de la columna *Glass* de Zemax (`MIRROR` = espejo; un vidrio = lente, o ventana si sus caras son planas) y se puede cambiar a mano. Una lente se trata como un único elemento desde la cara 1 hasta su última cara, incluidos los dobletes cementados. Su punto de referencia en CREO se elige por lente: vértice de la cara 1 (por defecto) o de la última cara, centro del espesor, o asiento de la montura en una de las caras (a partir del diámetro de contacto se calcula la flecha). El programa da el espesor en el centro en frío y, si se conoce la dilatación del vidrio, también en caliente.
 - Vista 2D (planta, alzado o perfil) de los elementos con su normal y el rayo central, con comprobación automática de la ley de reflexión en cada espejo y de que el rayo atraviesa sin desviarse las lentes y ventanas, para detectar orientaciones, posiciones u offsets incorrectos.
 - Genera un Excel con las pestañas: Parámetros, Posiciones CREO, Zemax global, Estab \<caso\> y Avisos.
 - Cada sistema óptico se guarda como un perfil `.json` portable, con rutas relativas al perfil.
@@ -61,6 +61,7 @@ python cli.py ejemplos/sistema_3_espejos/ejemplo_3_espejos.json
 2. **Pestaña 1.** Carga el `.txt`. Las superficies que no te interesen se pueden quitar de la tabla: selecciónalas (Ctrl/Mayús + clic) y pulsa *Quitar seleccionados* o Supr. El perfil las recuerda al volver a leer el fichero, y *Restaurar quitados* las recupera. Para cada elemento puedes indicar:
    - Acrónimo y descripción.
    - Tipo: *auto* (deducido de Zemax; entre paréntesis el detectado), espejo, lente, ventana u otro. Se cambia con doble clic. Las caras 2 (y las cementadas) de cada lente aparecen desmarcadas con la descripción *Cara 2 de …*, porque forman parte de la lente.
+   - Solo en lentes y ventanas: *Ref. lente* (punto que se lleva a CREO), *Ø asiento* (diámetro de contacto con la montura, para los puntos de asiento) y *Dilat. vidrio* (*auto* busca el vidrio de Zemax en `materiales.json`; también se puede elegir una curva o escribir el CTE medio del vidrio en ppm/K entre la temperatura de operación y la de montaje).
    - Tolerancia de posición y angular: selecciona uno o varios elementos, elige los valores en el panel *Tolerancia de posicionado de los seleccionados* y pulsa *Aplicar*. *Por defecto* vuelve a las de la pestaña 2.
    - *Offset* de posición: cuando la posición mecánica está en el *coordinate break* siguiente a la superficie.
    - *Override* de ángulos CREO: solo para casos de gimbal lock ya fijados en CREO. El programa avisa si el override cambia la orientación física.
@@ -78,7 +79,7 @@ El rayo central se reconstruye uniendo el punto inicial, la posición de cada el
 
 - **ok**: la reflexión es coherente (espejos).
 - **transmisión**: el rayo atraviesa la lente, ventana o filtro sin cambiar de dirección.
-- **refracción**: el rayo sale de la lente o ventana desviado (elemento inclinado o descentrado, prisma). No se comprueba la ley de Snell: el programa solo avisa para que lo revises.
+- **refracción**: el rayo sale de la lente o ventana desviado (elemento inclinado o descentrado, prisma). Es información, no un error: el programa da la desviación y la inclinación del eje respecto al rayo de entrada. No se comprueba la ley de Snell.
 - **fuera de eje**: el elemento tiene offset de posición, pero no se puede calcular la normal en el punto de impacto, porque la superficie no es cónica (tipo STANDARD) o porque el fichero no incluye la tabla *SURFACE DATA SUMMARY*.
 - **error**: hay que revisar el elemento. También sale en rojo un espejo que el rayo atraviesa sin desviarse, porque suele indicar un tipo o un orden de elementos equivocado.
 
@@ -126,10 +127,12 @@ Con esos nodos se ajusta por mínimos cuadrados un movimiento de sólido rígido
 | Térmica | P_caliente = P_fijo + (P_frío − P_fijo)·(1 + f), con f = (1 + ε(T_cal)) / (1 + ε(T_frío)) − 1 |
 | Redondeo | Mitad hacia fuera, como la función ROUND de Excel |
 | Lentes | En Zemax el vidrio de una superficie es el medio hasta la siguiente: la lente empieza en la primera cara con vidrio y termina en la primera superficie posterior sin vidrio (se saltan *coordinate breaks* y caras cementadas). Espesor = distancia entre vértices a lo largo del eje de la cara 1 |
+| Punto de referencia de una lente | La orientación es siempre la de la cara 1. Asiento: vértice de la cara + flecha de la cónica a Ø/2 a lo largo de su eje, z = c·r² / (1 + √(1 − (1+k)·c²·r²)). El punto elegido se convierte a caliente con la dilatación del banco, como cualquier otro elemento |
+| Espesor en caliente | Cada tramo de vidrio (dobletes incluidos) se dilata con su curva: e_cal = e_frío · (1 + ε(T_cal)) / (1 + ε(T_frío)), o con su CTE medio: e_cal = e_frío · (1 + α·ΔT) |
 
 ## Materiales
 
-El fichero `materiales.json` contiene las curvas de dilatación lineal de NIST, *Cryogenic Material Properties*, para Al 6061-T6 y para los aceros AISI 304, 304L y 316. Los coeficientes se han comprobado contra las tablas de NIST.
+El fichero `materiales.json` contiene las curvas de dilatación lineal de NIST, *Cryogenic Material Properties*, para Al 6061-T6 y para los aceros AISI 304, 304L y 316. Los coeficientes se han comprobado contra las tablas de NIST. Para vidrios incluye el zafiro de la misma base (`"categoria": "vidrio"`, pendiente de verificar: el programa avisa cada vez que se usa). Un vidrio se asocia automáticamente a los nombres de la columna *Glass* de Zemax que tenga en `alias_zemax`.
 
 ![Curva de dilatación](docs/img/curva.png)
 
@@ -141,7 +144,8 @@ Para añadir un material, copia los coeficientes de la tabla *Linear Expansion* 
 - Con desplazamientos, la montura se trata como rígida salvo que esté incluida en el modelo FEM y se muestree con `x;y;z`.
 - Supone un único banco de un solo material.
 - Los ficheros Zemax con multiconfiguración deben exportarse una configuración cada vez.
-- Lentes y ventanas: la posición CREO es el vértice de la primera cara (todavía no se puede elegir otro punto de referencia, como el borde de apoyo en la montura). El espesor que se informa es el de diseño en frío; no se aplica la dilatación del vidrio. No se comprueba la ley de Snell.
+- Lentes y ventanas: no se comprueba la ley de Snell. Los radios en caliente no se calculan, solo el espesor en el centro.
+- Curvas de vidrios: la base criogénica de NIST solo tiene zafiro (incluido, pendiente de verificar) y silicio. N-BK7, CaF₂ y la mayoría de vidrios ópticos no están en NIST; para ellos escribe el CTE medio del fabricante o añade su curva a `materiales.json` con la fuente.
 - El tipo automático necesita la tabla *SURFACE DATA SUMMARY* en el prescription data; sin ella, los elementos se comprueban como antes (reflexión o transmisión) y el tipo se puede fijar a mano.
 
 ## Generar el ejecutable

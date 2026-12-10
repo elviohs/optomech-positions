@@ -1,5 +1,20 @@
 # Cambios
 
+## 1.7.0 — punto de referencia y espesor en caliente de lentes
+- Punto de referencia CREO elegible por lente (columna *Ref. lente*): vértice de la cara 1 (por
+  defecto, como en 1.6), vértice de la última cara, centro del espesor o asiento de la montura en la
+  cara 1 o en la última cara. El asiento usa el diámetro de contacto (columna *Ø asiento*) y la flecha
+  de la cónica. La orientación sigue siendo la de la cara 1. La vista 2D marca el punto con una ×.
+- Espesor en el centro a la temperatura de montaje (columna *Dilat. vidrio*): curva del vidrio de
+  `materiales.json` (automática por el nombre de Zemax con `alias_zemax`) o CTE medio en ppm/K. En
+  dobletes cada tramo se dilata con su vidrio.
+- `materiales.json`: campo `categoria` (estructural / vidrio). Nueva curva *Zafiro (NIST)* de la base
+  criogénica de NIST, pendiente de verificar. Las listas de materiales del banco no muestran vidrios.
+- Refracción: el aviso da la desviación y la inclinación del eje respecto al rayo y deja claro que
+  no es un error.
+- Excel (*Zemax global*): posición del punto usado, punto de referencia, espesor en caliente y origen
+  de la dilatación del vidrio.
+
 ## 1.6.0 — lentes y ventanas
 - Tipo de elemento (espejo, lente, ventana, otro) deducido de la columna *Glass* de Zemax y editable
   en la nueva columna *Tipo* de la tabla (doble clic). Se guarda en el perfil; los perfiles antiguos

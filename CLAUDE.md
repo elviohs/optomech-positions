@@ -56,8 +56,10 @@ documentación: español.
 - Pedir confirmación antes de: subir a GitHub (push y etiquetas), borrar ficheros o reescribir el historial.
 
 ## Pendiente
-- Lentes: elegir el punto de referencia CREO (ahora vértice de la cara 1; depende del diseñador),
-  ley de Snell, espesor en caliente con el CTE del vidrio.
+- Lentes: ley de Snell; radios en caliente. Validar punto de referencia y espesor en caliente con un
+  diseño real con lentes.
+- Vidrios en `materiales.json`: verificar 'Zafiro (NIST)' contra la página de NIST; añadir sílice
+  fundida (NBS Monograph 29 / SRM 739) cuando se disponga de la tabla original.
 - Decidir la licencia (fichero LICENSE).
 - Configurar `git config user.name` / `user.email` en el equipo del usuario.
 - Mejoras propuestas: comparación entre versiones del diseño, tolerancia de estabilidad por elemento,

@@ -45,6 +45,8 @@ class Material:
         self.source = d.get("fuente", "")
         self.verified = bool(d.get("verificado", False))
         self.fit_error_pct = d.get("error_ajuste_pct")
+        self.category = d.get("categoria", "estructural")        # "estructural" | "vidrio"
+        self.aliases = [a.strip().upper() for a in d.get("alias_zemax", [])]
         if self.kind == "nist_poly":
             self.coef = [float(c) for c in d["coef"]]
             # Tramo constante NIST: y = f para T < T_low
@@ -112,6 +114,26 @@ def load_materials(path=MAT_FILE):
                           if not n.startswith("_")}
         _cache["mtime"] = mtime
     return _cache["mats"]
+
+
+def structural_names():
+    """Materiales para el banco y las monturas (todo lo que no es vidrio)."""
+    return [n for n, m in load_materials().items() if m.category != "vidrio"]
+
+
+def glass_names():
+    return [n for n, m in load_materials().items() if m.category == "vidrio"]
+
+
+def glass_for_zemax(glass):
+    """Material de vidrio cuyo 'alias_zemax' coincide con el nombre del vidrio en Zemax."""
+    g = (glass or "").strip().upper()
+    if not g:
+        return None
+    for m in load_materials().values():
+        if m.category == "vidrio" and g in m.aliases:
+            return m
+    return None
 
 
 def get_material(name):

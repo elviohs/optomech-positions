@@ -9,9 +9,29 @@ def mats():
 
 
 def test_all_materials_verified(mats):
+    """Los materiales estructurales (banco, monturas) deben estar verificados. Un vidrio puede
+    estar pendiente de verificar: el programa avisa cada vez que se usa."""
     assert mats, "materiales.json vacío"
     for m in mats.values():
-        assert m.verified, f"{m.name} sin verificar"
+        assert m.source, f"{m.name} sin fuente"
+        if m.category != "vidrio":
+            assert m.verified, f"{m.name} sin verificar"
+
+
+def test_sapphire_nist_curve(mats):
+    m = mats["Zafiro (NIST)"]
+    assert m.category == "vidrio" and "SAPPHIRE" in m.aliases
+    assert m.strain(293) == pytest.approx(0, abs=0.5e-5)      # dentro del error del ajuste
+    assert m.strain(20) == pytest.approx(-79.2e-5, abs=0.5e-5)
+    assert 5e-6 < m.alpha(293) < 7e-6
+
+
+def test_glass_lookup_by_zemax_name():
+    import materials
+    assert materials.glass_for_zemax("sapphire").name == "Zafiro (NIST)"
+    assert materials.glass_for_zemax("N-BK7") is None
+    assert "Zafiro (NIST)" in materials.glass_names()
+    assert "Zafiro (NIST)" not in materials.structural_names()
 
 
 def test_al6061_matches_nist_plot(mats):

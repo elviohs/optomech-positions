@@ -43,6 +43,6 @@ Con Python instalado se puede usar el código fuente, que incluye el modo consol
 - Normal en el punto de impacto solo para superficies cónicas (STANDARD).
 - Ficheros Zemax multiconfiguración: exportar una configuración cada vez.
 - Un único banco de un solo material con un punto fijo.
-- Lentes: posición CREO en el vértice de la primera cara, espesor en frío y sin comprobación de la ley de Snell.
+- Lentes: sin comprobación de la ley de Snell. Curvas de vidrios: solo zafiro (NIST, pendiente de verificar); para otros vidrios, CTE medio a mano.
 
 Historial completo: [CHANGELOG.md](https://github.com/elviohs/optomech-positions/blob/{TAG}/CHANGELOG.md).

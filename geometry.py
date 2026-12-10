@@ -164,11 +164,20 @@ def build_path(surfaces, elements, tol_deg: float = 0.05, ignore=None):
             if e.pos_offset:
                 node.p_creo = (ps.x, ps.y, ps.z)
                 node.hit_offset_mm = math.dist(node.p, node.p_creo)
+            elif (e.lens_ref or "cara1") != "cara1":
+                try:
+                    rx, ry, rz, rdesc = core.lens_ref_point(surfaces, i, e)
+                    node.p_creo = (rx, ry, rz)
+                    node.hit_offset_mm = math.dist(node.p, node.p_creo)
+                except ValueError as ex:
+                    warnings.append(f"{e.acronym}: punto de referencia de la lente: {ex}.")
             node.p_back = (b.x, b.y, b.z)
             node.normal_back = _norm((b.R[0][2], b.R[1][2], b.R[2][2]))
             node.normal_src = f"eje de la {node.kind}"
             lens_span = (e.acronym, i, j)
             node.note = f"espesor {core.lens_thickness(s, b):.3f} mm, vidrio {s.glass}"
+            if node.p_creo is not None and not e.pos_offset:
+                node.note += f", ref. CREO: {core.LENS_REF_TEXT[e.lens_ref]}"
             nodes.append(node)
             nodes.append(PathNode(f"{e.acronym} · cara 2", node.p_back, None, False, "", kind="cara2"))
             last_i = max(last_i, j)
@@ -238,8 +247,10 @@ def _classify(nd, tol, warnings):
             nd.status = "transmisión"
         else:
             nd.status = "refracción"
-            warnings.append(f"{nd.name}: el rayo se desvía {nd.defl_deg:.3f}° al atravesar la {nd.kind} "
-                            f"(elemento inclinado o descentrado, o prisma). No se comprueba la ley de Snell.")
+            tilt = f", eje inclinado {nd.aoi_deg:.3f}° respecto al rayo de entrada" if nd.aoi_deg is not None else ""
+            warnings.append(f"{nd.name}: el rayo se desvía {nd.defl_deg:.3f}° al atravesar la {nd.kind}"
+                            f"{tilt} (elemento inclinado o descentrado, o prisma). Es información, no un "
+                            f"error: no se comprueba la ley de Snell.")
         return
     if nd.kind == "espejo":
         if straight:

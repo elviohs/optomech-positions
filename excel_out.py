@@ -128,13 +128,15 @@ def write_workbook(path, zemax_file, zemax_info, prm, results, stability, warnin
     ws = wb.create_sheet("Zemax global")
     ws["A1"] = "Coordenadas globales y ángulos tal como los da Zemax (frío)"; ws["A1"].font = tf
     fixed_cols(ws, 5)
-    header_block(ws, 4, 4, "Posición (superficie de posición)", SUB6[:3], BLUE)
+    header_block(ws, 4, 4, "Posición usada (frío)", SUB6[:3], BLUE)
     header_block(ws, 4, 7, "Ángulos Zemax (superficie etiquetada)", SUB6[3:], LILAC)
     header_block(ws, 4, 10, "Elemento (tabla SURFACE DATA SUMMARY de Zemax)",
                  ["Tipo", "Vidrio", "Radio cara 1 (mm)", "Cónica cara 1", "Sup. última cara",
-                  "Radio última cara (mm)", "Espesor centro (mm)"], GREEN)
-    ws["A2"] = ("Lentes y ventanas: la posición CREO es el vértice de la primera cara (superficie etiquetada). "
-                "Espesor en el centro en frío, tal como está en el diseño de Zemax.")
+                  "Radio última cara (mm)", "Espesor centro frío (mm)", "Punto de referencia CREO",
+                  f"Espesor centro a {prm.t_warm_k:g} K (mm)", "Dilatación del vidrio"], GREEN)
+    ws["A2"] = ("Lentes y ventanas: la posición es el punto de referencia elegido (por defecto el vértice de la "
+                "cara 1); la orientación es la de la cara 1. Espesor en frío: diseño de Zemax. Espesor en "
+                "caliente: cada tramo de vidrio dilatado con su curva o su CTE medio.")
     ws["A2"].font = Font(italic=True, size=8)
 
     def radius(rv):
@@ -147,7 +149,7 @@ def write_workbook(path, zemax_file, zemax_info, prm, results, stability, warnin
         ws.cell(row, 1, r.cfg.acronym).font = df
         ws.cell(row, 2, r.cfg.description).font = df
         ws.cell(row, 3, r.surface.surf_id).font = df
-        for j, v in enumerate([r.pos_surface.x, r.pos_surface.y, r.pos_surface.z]):
+        for j, v in enumerate([r.cold.x, r.cold.y, r.cold.z]):
             put(ws, row, 4 + j, float(v), BLUE)
         for j, v in enumerate([r.surface.tilt_x, r.surface.tilt_y, r.surface.tilt_z]):
             put(ws, row, 7 + j, float(v), LILAC)
@@ -155,7 +157,10 @@ def write_workbook(path, zemax_file, zemax_info, prm, results, stability, warnin
         vals = [r.kind or "—", r.surface.glass or "—", radius(r.surface.radius),
                 float(r.surface.conic) if r.surface.surf_type else "—",
                 b.surf_id if b else "—", radius(b.radius) if b else "—",
-                float(r.thickness) if r.thickness is not None else "—"]
+                float(r.thickness) if r.thickness is not None else "—",
+                r.ref_desc or "—",
+                float(r.thickness_warm) if r.thickness_warm is not None else "—",
+                r.glass_desc or "—"]
         for j, v in enumerate(vals):
             put(ws, row, 10 + j, v, GREEN, "0.0000")
     ws.freeze_panes = "D6"

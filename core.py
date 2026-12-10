@@ -75,6 +75,9 @@ class ElementCfg:
     fem_point: str = ""              # "x;y" punto de muestreo FEM (vacío = posición del elemento)
     occurrence: int = 0              # nº de aparición de la etiqueta en el fichero Zemax (0, 1, …)
     kind: str = ""                   # "" = automático (columna Glass de Zemax) | espejo | lente | ventana | otro
+    lens_ref: str = ""               # punto CREO de lentes: "" = cara1 | cara2 | centro | asiento1 | asiento2
+    seat_diam: str = ""              # diámetro de contacto del asiento (mm), para lens_ref = asiento1/asiento2
+    glass_mat: str = ""              # dilatación del vidrio: "" = automática | material de materiales.json | CTE medio (ppm/K)
 
 
 @dataclass
@@ -179,6 +182,9 @@ class ElementResult:
     kind: str = ""                 # tipo efectivo: espejo | lente | ventana | otro | "" (sin datos)
     back_surface: Surface | None = None   # última cara de una lente o ventana
     thickness: float | None = None        # espesor en el centro (frío, diseño Zemax), mm
+    ref_desc: str = ""                    # punto de referencia CREO usado (lentes y ventanas)
+    thickness_warm: float | None = None   # espesor en el centro a T caliente (dilatación del vidrio), mm
+    glass_desc: str = ""                  # de dónde sale la dilatación del vidrio
 
 
 @dataclass
@@ -471,6 +477,116 @@ def lens_thickness(front, back) -> float:
     return abs(sum(zf[k] * d[k] for k in range(3)))
 
 
+LENS_REFS = ("cara1", "cara2", "centro", "asiento1", "asiento2")
+LENS_REF_TEXT = {"cara1": "vértice cara 1", "cara2": "vértice última cara", "centro": "centro del espesor",
+                 "asiento1": "asiento en la cara 1", "asiento2": "asiento en la última cara"}
+
+
+def _zaxis(sf):
+    return (sf.R[0][2], sf.R[1][2], sf.R[2][2])
+
+
+def conic_sag(radius, conic, r):
+    """Flecha de una superficie cónica a la distancia r del eje (mm), con el signo de Zemax
+    (positiva hacia +Z local). None si r está fuera del dominio de la cónica."""
+    if radius is None or math.isinf(radius) or radius == 0:
+        return 0.0
+    c = 1.0 / radius
+    disc = 1.0 - (1.0 + conic) * c * c * r * r
+    if disc < 0:
+        return None
+    return c * r * r / (1.0 + math.sqrt(disc))
+
+
+def parse_seat_diam(text):
+    t = (text or "").strip().replace(",", ".")
+    if not t:
+        return None
+    v = float(t)
+    if v <= 0:
+        raise ValueError("el diámetro del asiento debe ser positivo")
+    return v
+
+
+def lens_ref_point(surfaces, i, cfg):
+    """Punto de referencia CREO de una lente o ventana cuya cara 1 es surfaces[i].
+
+    Devuelve (x, y, z, descripción). La orientación sigue siendo la de la cara 1.
+    Lanza ValueError si la elección no se puede aplicar (falta la última cara, falta el
+    diámetro del asiento, o el asiento cae fuera de la superficie)."""
+    ref = cfg.lens_ref or "cara1"
+    f = surfaces[i]
+    if ref == "cara1":
+        return f.x, f.y, f.z, LENS_REF_TEXT[ref]
+    j = lens_back_index(surfaces, i)
+    if j is None:
+        raise ValueError("no se encuentra la última cara de la lente")
+    b = surfaces[j]
+    if ref == "cara2":
+        return b.x, b.y, b.z, LENS_REF_TEXT[ref]
+    if ref == "centro":
+        return (f.x + b.x) / 2, (f.y + b.y) / 2, (f.z + b.z) / 2, LENS_REF_TEXT[ref]
+    if ref in ("asiento1", "asiento2"):
+        d = parse_seat_diam(cfg.seat_diam)
+        if d is None:
+            raise ValueError("falta el diámetro del asiento (columna 'Ø asiento')")
+        sf = f if ref == "asiento1" else b
+        sag = conic_sag(sf.radius, sf.conic, d / 2)
+        if sag is None:
+            raise ValueError(f"el asiento de Ø {d:g} mm cae fuera de la superficie (radio {sf.radius:g} mm)")
+        z = _zaxis(sf)
+        return (sf.x + sag * z[0], sf.y + sag * z[1], sf.z + sag * z[2],
+                f"{LENS_REF_TEXT[ref]} (Ø {d:g} mm, flecha {sag:+.4f} mm)")
+    raise ValueError(f"punto de referencia desconocido '{ref}'")
+
+
+def lens_segments(surfaces, i):
+    """Tramos de vidrio de una lente (dobletes incluidos): lista de (vidrio, espesor en el
+    centro medido sobre el eje de la cara 1) desde la cara 1 hasta la última cara."""
+    j = lens_back_index(surfaces, i)
+    if j is None:
+        return []
+    faces = [k for k in range(i, j + 1) if k == i or surfaces[k].surf_type != "COORDBRK"]
+    z = _zaxis(surfaces[i])
+    segs = []
+    for a, b in zip(faces, faces[1:]):
+        sa, sb = surfaces[a], surfaces[b]
+        d = (sb.x - sa.x, sb.y - sa.y, sb.z - sa.z)
+        segs.append((sa.glass, abs(sum(z[k] * d[k] for k in range(3)))))
+    return segs
+
+
+def parse_glass_cte(text):
+    """CTE medio introducido a mano (ppm/K) o None si el texto no es un número."""
+    t = (text or "").strip().replace(",", ".")
+    for suf in ("ppm/k", "ppm"):
+        if t.lower().endswith(suf):
+            t = t[: -len(suf)].strip()
+    try:
+        return float(t)
+    except ValueError:
+        return None
+
+
+def glass_factor(glass_name, cfg_glass, prm):
+    """Dilatación relativa del vidrio entre T frío y T caliente: (factor, descripción, material).
+    factor None si no hay datos. cfg_glass: "" (automático por el nombre del vidrio de Zemax),
+    nombre de un material de materiales.json o CTE medio en ppm/K."""
+    tc, tw = prm.t_cold_k, prm.t_warm_k
+    cte = parse_glass_cte(cfg_glass)
+    if cte is not None:
+        return cte * 1e-6 * (tw - tc), f"CTE medio {cte:g} ppm/K (a mano)", None
+    if cfg_glass.strip():
+        m = materials.get_material(cfg_glass.strip())
+    else:
+        m = materials.glass_for_zemax(glass_name)
+        if m is None:
+            return None, f"sin datos de dilatación para '{glass_name}'", None
+    if not (m.in_range(tc) and m.in_range(tw)):
+        return None, f"'{m.name}' solo es válido entre {m.t_min:g} y {m.t_max:g} K", m
+    return m.factor(tc, tw), f"curva '{m.name}'", m
+
+
 def parse_ignore(text: str) -> set:
     return {t.strip().lower() for t in re.split(r"[;\n]", text or "") if t.strip()}
 
@@ -643,12 +759,30 @@ def validate_setup(elements, prm: Params, cases=(), t0="", disp_ref=(), surfaces
             errs.append(f"{tag}: el offset de posición no puede ser negativo.")
         if e.kind and e.kind not in ELEMENT_KINDS:
             errs.append(f"{tag}: tipo de elemento '{e.kind}' no válido ({', '.join(ELEMENT_KINDS)}).")
+        if e.lens_ref and e.lens_ref not in LENS_REFS:
+            errs.append(f"{tag}: punto de referencia '{e.lens_ref}' no válido ({', '.join(LENS_REFS)}).")
+        try:
+            parse_seat_diam(e.seat_diam)
+        except ValueError:
+            errs.append(f"{tag}: diámetro de asiento no válido ('{e.seat_diam}').")
+        g = e.glass_mat.strip()
+        if g and parse_glass_cte(g) is None:
+            try:
+                materials.get_material(g)
+            except ValueError as ex:
+                errs.append(f"{tag}: {ex}. Elige un vidrio de la lista o escribe su CTE medio en ppm/K.")
         if idx is not None:
             if e.surf_id not in idx:
                 errs.append(f"{tag}: la superficie {e.surf_id} no existe en el fichero Zemax.")
             elif idx[e.surf_id] + e.pos_offset >= len(surfaces):
                 errs.append(f"{tag}: offset de posición {e.pos_offset} fuera de rango (no hay tantas "
                             f"superficies después de la {e.surf_id}).")
+            elif (e.lens_ref or "cara1") != "cara1" and not e.pos_offset and \
+                    element_kind(surfaces, idx[e.surf_id], e) in REFRACTIVE_KINDS:
+                try:
+                    lens_ref_point(surfaces, idx[e.surf_id], e)
+                except ValueError as ex:
+                    errs.append(f"{tag}: punto de referencia de la lente: {ex}.")
     if prm.t_warm_k == prm.t_cold_k and not prm.use_manual_factor:
         errs.append("La temperatura de montaje y la de operación son iguales.")
     if prm.round_pos_mm <= 0 or prm.round_ang_deg <= 0:
@@ -721,14 +855,29 @@ def compute_positions(surfaces, elements, prm: Params, log=print) -> list[Elemen
                 f"redondearlos por separado puede desorientar el espejo más de lo esperado. Revisa la "
                 f"columna 'Δ orient. redondeo' del Excel.")
 
-        cold = Pose(psurf.x, psurf.y, psurf.z, tx, ty, tz)
+        kind = element_kind(surfaces, idx, cfg)
+        px, py, pz = psurf.x, psurf.y, psurf.z
+        ref_desc = ""
+        if kind in REFRACTIVE_KINDS:
+            if cfg.pos_offset and (cfg.lens_ref or "cara1") != "cara1":
+                log(f"[AVISO] {cfg.acronym}: tiene offset de posición y punto de referencia "
+                    f"'{cfg.lens_ref}'; se usa el offset y se ignora el punto de referencia.")
+                ref_desc = f"superficie {psurf.surf_id} (offset)"
+            elif not cfg.pos_offset:
+                try:
+                    px, py, pz, ref_desc = lens_ref_point(surfaces, idx, cfg)
+                except ValueError as ex:
+                    log(f"[ERROR] {cfg.acronym}: punto de referencia de la lente: {ex}.")
+                    continue
+        cold = Pose(px, py, pz, tx, ty, tz)
         warm = cold_to_warm(cold, prm)
         ps, an = element_steps(cfg, prm)
         warm_r = round_pose(warm, ps, an)
         back = warm_to_cold(warm_r, prm)
         rdev = rotation_angle_between(creo_matrix(warm_r.tx, warm_r.ty, warm_r.tz), creo_matrix(tx, ty, tz))
         res = ElementResult(cfg, surf, psurf, cold, warm, warm_r, back, used, dev, ps, an, rdev)
-        res.kind = element_kind(surfaces, idx, cfg)
+        res.kind = kind
+        res.ref_desc = ref_desc
         auto = element_kind(surfaces, idx)
         if cfg.kind and auto and cfg.kind != auto:
             log(f"[AVISO] {cfg.acronym}: marcado como '{cfg.kind}' pero según Zemax es '{auto}' "
@@ -741,8 +890,36 @@ def compute_positions(surfaces, elements, prm: Params, log=print) -> list[Elemen
             else:
                 res.back_surface = surfaces[j]
                 res.thickness = lens_thickness(surf, surfaces[j])
+                _warm_thickness(res, surfaces, idx, cfg, prm, log)
         results.append(res)
     return results
+
+
+def _warm_thickness(res, surfaces, idx, cfg, prm, log):
+    """Espesor en el centro a T caliente: cada tramo de vidrio se dilata con su propio material."""
+    segs = lens_segments(surfaces, idx)
+    if cfg.glass_mat.strip() and len({g for g, _ in segs}) > 1:
+        log(f"[AVISO] {cfg.acronym}: es un elemento pegado con varios vidrios; la dilatación elegida "
+            f"('{cfg.glass_mat}') se aplica a todos los tramos.")
+    total, descs = 0.0, []
+    for glass, t in segs:
+        try:
+            f, desc, m = glass_factor(glass, cfg.glass_mat, prm)
+        except ValueError as ex:
+            f, desc, m = None, str(ex), None
+        if f is None:
+            res.glass_desc = desc
+            log(f"[INFO] {cfg.acronym}: no se calcula el espesor en caliente ({desc}). Elige el material "
+                f"del vidrio o escribe su CTE medio (ppm/K) en la columna 'Dilat. vidrio'.")
+            return
+        if m is not None and not m.verified:
+            log(f"[AVISO] {cfg.acronym}: la curva '{m.name}' no está marcada como verificada en "
+                f"materiales.json. Compruébala contra la fuente: {m.source}")
+        total += t * (1.0 + f)
+        if desc not in descs:
+            descs.append(desc)
+    res.thickness_warm = total
+    res.glass_desc = "; ".join(descs)
 
 
 # -----------------------------------------------------------------------------
